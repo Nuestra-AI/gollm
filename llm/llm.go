@@ -1341,6 +1341,11 @@ func (s *providerStream) Next(ctx context.Context) (*StreamToken, error) {
 					if chunk.FinishReason != "" {
 						token.Metadata["finish_reason"] = chunk.FinishReason
 					}
+					// Provider items the next request of a tool loop must send back;
+					// see types.ResponseDetails.ReplayItems.
+					if chunk.ReplayItems != nil {
+						token.Metadata["replay_items"] = chunk.ReplayItems
+					}
 				}
 				s.currentIndex++
 				return token, nil

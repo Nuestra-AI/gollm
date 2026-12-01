@@ -114,9 +114,9 @@ func (p *OpenAIProvider) needsNoTemperature() bool {
 
 // modelNeedsNoTemperature checks if a given model doesn't support temperature.
 // All o-series reasoning models (o1, o3, o4-mini, etc.) reject temperature.
-// GPT-5 family models also don't support temperature.
+// GPT-5 and GPT-6 family models also don't support temperature.
 func modelNeedsNoTemperature(model string) bool {
-	return isOSeriesModel(model) || isGPT5Model(model)
+	return isOSeriesModel(model) || isGPT5Model(model) || isGPT6OrLaterModel(model)
 }
 
 func (p *OpenAIProvider) needsNoToolChoice() bool {
@@ -287,6 +287,10 @@ func (p *OpenAIProvider) Headers() map[string]string {
 //   - Serialized JSON request body
 //   - Any error encountered during preparation
 func (p *OpenAIProvider) PrepareRequest(prompt string, options map[string]interface{}) ([]byte, error) {
+	// Most GPT-6 models take function tools on /v1/responses only; see openai_shared.go.
+	if err := checkOpenAIChatToolSupport(p.model, options); err != nil {
+		return nil, err
+	}
 	request := map[string]interface{}{
 		"model":    p.model,
 		"messages": []map[string]interface{}{},
@@ -451,6 +455,10 @@ func (p *OpenAIProvider) PrepareRequest(prompt string, options map[string]interf
 //   - Serialized JSON request body
 //   - Any error encountered during preparation
 func (p *OpenAIProvider) PrepareRequestWithSchema(prompt string, options map[string]interface{}, schema interface{}) ([]byte, error) {
+	// Most GPT-6 models take function tools on /v1/responses only; see openai_shared.go.
+	if err := checkOpenAIChatToolSupport(p.model, options); err != nil {
+		return nil, err
+	}
 	p.logger.Debug("Preparing request with schema", "prompt", prompt, "schema", schema)
 
 	// Normalize the schema to handle different input types (string, []byte, struct)
@@ -503,6 +511,12 @@ func (p *OpenAIProvider) PrepareRequestWithSchema(prompt string, options map[str
 		if k != "system_prompt" && k != "strict_tools" {
 			mergedOptions[k] = v
 		}
+	}
+
+	// This builder copies every merged option into the body, so tools set on the
+	// provider reach the API as well as per-call ones; check those too.
+	if err := checkOpenAIChatToolSupport(p.model, mergedOptions); err != nil {
+		return nil, err
 	}
 
 	// Handle max_tokens/max_completion_tokens conflict
@@ -963,7 +977,7 @@ func (p *OpenAIProvider) ParseResponseWithUsage(body []byte) (string, *types.Res
 	if len(message.ToolCalls) > 0 {
 		for _, call := range message.ToolCalls {
 			// Preserve structured tool call data on ResponseDetails
-			details.ToolCalls = append(details.ToolCalls, types.NewToolCall(call.ID, call.Function.Name, call.Function.Arguments))
+			details.ToolCalls = append(details.ToolCalls, types.NewToolCall(call.ID, call.Function.Name, unquoteToolArguments(call.Function.Arguments)))
 
 			// Parse arguments as raw JSON to preserve the exact format
 			var args interface{}
@@ -1358,6 +1372,10 @@ func (p *OpenAIProvider) buildOpenAIMessages(messages []types.MemoryMessage, opt
 //   - Serialized JSON request body
 //   - Any error encountered during preparation
 func (p *OpenAIProvider) PrepareRequestWithMessages(messages []types.MemoryMessage, options map[string]interface{}) ([]byte, error) {
+	// Most GPT-6 models take function tools on /v1/responses only; see openai_shared.go.
+	if err := checkOpenAIChatToolSupport(p.model, options); err != nil {
+		return nil, err
+	}
 	request := map[string]interface{}{
 		"model":    p.model,
 		"messages": p.buildOpenAIMessages(messages, options),
@@ -1494,6 +1512,10 @@ func (p *OpenAIProvider) PrepareRequestWithMessages(messages []types.MemoryMessa
 //   - Serialized JSON request body
 //   - Any error encountered during preparation
 func (p *OpenAIProvider) PrepareRequestWithMessagesAndSchema(messages []types.MemoryMessage, options map[string]interface{}, schema interface{}) ([]byte, error) {
+	// Most GPT-6 models take function tools on /v1/responses only; see openai_shared.go.
+	if err := checkOpenAIChatToolSupport(p.model, options); err != nil {
+		return nil, err
+	}
 	p.logger.Debug("Preparing request with messages and schema", "schema", schema)
 
 	// Normalize the schema

@@ -1,6 +1,9 @@
 package providers
 
-import "github.com/teilomillet/gollm/utils"
+import (
+	"github.com/teilomillet/gollm/types"
+	"github.com/teilomillet/gollm/utils"
+)
 
 // Parameter allowlists for the two OpenAI endpoints.
 //
@@ -78,7 +81,20 @@ func filterToOpenAIChatParams(model string, request map[string]interface{}, logg
 	if !isOpenAIFamilyModel(baseModelID(model)) {
 		return
 	}
+	demoteChatReasoningEffortMax(request)
 	filterToAllowedParams(request, chatAllowedParams, "/v1/chat/completions", logger)
+}
+
+// demoteChatReasoningEffortMax sends "xhigh" where the caller asked for "max". The
+// "max" level exists on /v1/responses only: on this endpoint every model that has it
+// there — the gpt-5.6 line and all of GPT-6 — answers 400, "'reasoning_effort' does
+// not support 'max' with this model. Supported values are: … and 'xhigh'" (live API,
+// 2026-12-01). "xhigh" is the top of the scale here, and every model that reaches
+// this point with "max" accepts it.
+func demoteChatReasoningEffortMax(request map[string]interface{}) {
+	if effort, ok := optionString(request["reasoning_effort"]); ok && effort == string(types.ReasoningEffortMax) {
+		request["reasoning_effort"] = string(types.ReasoningEffortXHigh)
+	}
 }
 
 // translateResponseFormatToText rewrites Chat's response_format as text.format,

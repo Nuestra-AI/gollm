@@ -4,9 +4,12 @@ package types
 // level. Pass one to SetOption("reasoning_effort", ...) (a plain string works
 // too). Each provider maps these onto the values its API actually accepts:
 //
-//   - OpenAI:    low/medium/high everywhere; "none" on gpt-5.1+, "minimal" on the original
-//     GPT-5 models, "xhigh" on gpt-5.4+ and gpt-5.1-codex-max, "max" on gpt-5.6+. Levels the
-//     target model doesn't accept are clamped inward to the nearest one it does.
+//   - OpenAI:    low/medium/high everywhere; "none" on gpt-5.1 through gpt-5.6 and on
+//     gpt-6-luna, gpt-6-sol and gpt-6.1-terra (every other GPT-6 always reasons, so "none"
+//     becomes "low" there); "minimal" on the original GPT-5 models; "xhigh" on gpt-5.4+
+//     and gpt-5.1-codex-max; "max" on gpt-5.6+. xhigh and max are on every GPT-6. "max"
+//     exists on /v1/responses only, so on Chat Completions it is sent as "xhigh". Levels
+//     the target model doesn't accept are clamped inward to the nearest one it does.
 //   - Anthropic: low/medium/high/xhigh/max (xhigh demoted to high on models that
 //     predate it).
 //   - Gemini:    none/low/medium/high; xhigh/max clamp to high. "none" disables

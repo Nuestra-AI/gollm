@@ -3,6 +3,7 @@ package providers
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -364,13 +365,100 @@ func gpt5MinorVersion(model string) (int, bool) {
 // isGPT5Model returns true for GPT-5 family models (gpt-5, gpt-5.1, gpt-5.4, etc.).
 // Most are reasoning-capable; see isGPT5ChatModel for the exception.
 //
-// Known model IDs (as of 2026-03):
+// Known model IDs (as of 2026-12):
 //
 //	gpt-5, gpt-5-mini, gpt-5-nano, gpt-5-pro, gpt-5-codex, gpt-5-chat-latest
 //	gpt-5.1, gpt-5.1-codex, gpt-5.2, gpt-5.2-pro, gpt-5.3-codex
-//	gpt-5.4, gpt-5.4-pro, gpt-5.4-mini, gpt-5.4-nano
+//	gpt-5.4, gpt-5.4-pro, gpt-5.4-mini, gpt-5.4-nano, gpt-5.5
+//	gpt-5.6-luna, gpt-5.6-terra, gpt-5.6-sol
+//
+// GPT-6 ids are deliberately not matched here; see isGPT6OrLaterModel.
 func isGPT5Model(model string) bool {
 	return strings.HasPrefix(model, "gpt-5")
+}
+
+// openAIGPTVersion parses the version out of a "gpt-<major>[.<minor>]…" id: (5, 4) for
+// "gpt-5.4-mini", (6, 0) for "gpt-6-luna", (6, 1) for "gpt-6.1-terra-2026-09-10". It
+// reports false for ids whose version is not a plain number — "gpt-4o", "gpt-image-2",
+// "gpt-realtime-2.1" — because those name a product line, not a point on this scale.
+//
+// gpt5MinorVersion stays the source of truth for GPT-5: its rules are bounds on the
+// GPT-5 minor version, and the GPT-6 lineup does not continue them (see
+// supportsEffortNone and ModelRequiresResponsesForTools).
+func openAIGPTVersion(model string) (major, minor int, ok bool) {
+	if !strings.HasPrefix(model, "gpt-") {
+		return 0, 0, false
+	}
+	rest := model[len("gpt-"):]
+	major, n := leadingDigits(rest)
+	if n == 0 {
+		return 0, 0, false
+	}
+	rest = rest[n:]
+	switch {
+	case n == 2 && (rest == "" || rest[0] == '-'):
+		// Azure deployment names drop the dot: "gpt-35-turbo" is gpt-3.5-turbo and
+		// "gpt-41-mini" is gpt-4.1-mini. They reach this provider through proxies and
+		// custom endpoints. Read as majors 35 and 41 they would count as models newer
+		// than GPT-6 and lose max_tokens, sampling and tools on Chat Completions.
+		return major / 10, major % 10, true
+	case n > 2:
+		return 0, 0, false // no numbered family is this far out; not a version
+	case rest == "" || rest[0] == '-':
+		return major, 0, true // "gpt-6", "gpt-6-luna"
+	case rest[0] != '.':
+		return 0, 0, false // "gpt-4o": the digit is part of a name
+	}
+	minor, _ = leadingDigits(rest[1:])
+	return major, minor, true
+}
+
+// leadingDigits reads the decimal number s starts with and how many bytes it spans.
+func leadingDigits(s string) (value, n int) {
+	for n < len(s) && s[n] >= '0' && s[n] <= '9' {
+		value = value*10 + int(s[n]-'0')
+		n++
+	}
+	return value, n
+}
+
+// openAIGPTTier returns the tier named in a GPT id — "luna", "terra", "sol" or "astra",
+// smallest to largest — or "" when the id names none ("gpt-6", "gpt-5.4-mini",
+// "gpt-6-cyber"). From GPT-5.6 on the tier, not a -mini/-nano suffix, is what separates
+// the models of one version, and within GPT-6 it decides rules the version alone does
+// not: see supportsEffortNone and ModelRequiresResponsesForTools.
+//
+// Matched as a whole segment, so a dated snapshot ("gpt-6-luna-2026-09-10") or a
+// configuration suffix ("gpt-6.2-sol-healthcare") reports the same tier as its alias.
+func openAIGPTTier(model string) string {
+	if _, _, ok := openAIGPTVersion(model); !ok {
+		return ""
+	}
+	for _, segment := range strings.Split(model, "-")[2:] {
+		switch segment {
+		case "luna", "terra", "sol", "astra":
+			return segment
+		}
+	}
+	return ""
+}
+
+// isGPT6OrLaterModel returns true for GPT-6 and every later numbered family. All of them
+// are reasoning models, so they take the reasoning-model parameter set: max_completion_tokens,
+// reasoning_effort, and none of the sampling family.
+//
+// A lower bound rather than a "gpt-6" prefix so the next major does not fall back to
+// the legacy parameter set, which is how GPT-6 itself was first mishandled: the checks
+// keyed on "gpt-5", and a GPT-6 request went out with max_tokens and temperature.
+//
+// Known model IDs (as of 2026-12):
+//
+//	gpt-6-luna, gpt-6-sol, gpt-6-astra
+//	gpt-6.1-terra, gpt-6.1-sol
+//	gpt-6.2-sol, gpt-6.2-astra
+func isGPT6OrLaterModel(model string) bool {
+	major, _, ok := openAIGPTVersion(model)
+	return ok && major >= 6
 }
 
 // isOpenAIFamilyModel reports whether a model id belongs to OpenAI's own catalogue.
@@ -387,27 +475,37 @@ func isOpenAIFamilyModel(model string) bool {
 }
 
 // modelNeedsMaxCompletionTokens checks if the model requires max_completion_tokens
-// instead of max_tokens. All modern models (o-series, GPT-4o+, GPT-5) use this.
+// instead of max_tokens. All modern models (o-series, GPT-4o+, GPT-5, GPT-6) use this.
 func modelNeedsMaxCompletionTokens(model string) bool {
-	return isOSeriesModel(model) || isGPT4oOrNewerNonReasoning(model) || isGPT5Model(model)
+	return isOSeriesModel(model) || isGPT4oOrNewerNonReasoning(model) || isGPT5Model(model) ||
+		isGPT6OrLaterModel(model)
 }
 
 // modelNeedsReasoningEffort checks if a given model supports the reasoning_effort parameter.
-// The o-series (except o1-mini), codex-mini, and the GPT-5 family support it; GPT-4o/4.1 and
-// the non-reasoning gpt-5-chat variants do not.
+// The o-series (except o1-mini), codex-mini, and the GPT-5 and GPT-6 families support it;
+// GPT-4o/4.1 and the non-reasoning gpt-5-chat variants do not.
 func modelNeedsReasoningEffort(model string) bool {
 	if isO1MiniModel(model) || isGPT5ChatModel(model) {
 		return false
 	}
-	return isOSeriesModel(model) || isCodexMiniModel(model) || isGPT5Model(model)
+	return isOSeriesModel(model) || isCodexMiniModel(model) || isGPT5Model(model) ||
+		isGPT6OrLaterModel(model)
 }
 
 // modelSupportsVerbosity reports whether the model accepts the verbosity parameter, which hints
-// how expansive the prose should be ("low", "medium", "high"). It is a GPT-5 reasoning feature:
-// the o-series, every earlier family, and the non-reasoning gpt-5-chat variants reject it, so it
-// must be stripped rather than passed through.
+// how expansive the prose should be ("low", "medium", "high"). It is a GPT-5 and GPT-6 reasoning
+// feature: the o-series, every earlier family, and the non-reasoning gpt-5-chat variants reject
+// it, so it must be stripped rather than passed through.
+//
+// OpenAI does not document it for GPT-6, but all seven published GPT-6 ids accept it on both
+// endpoints (live API, 2026-12-01). A later major is not assumed to: dropping the parameter
+// never fails a request, and sending it to a model that lacks it does.
 func modelSupportsVerbosity(model string) bool {
-	return isGPT5Model(model) && !isGPT5ChatModel(model)
+	if isGPT5Model(model) {
+		return !isGPT5ChatModel(model)
+	}
+	major, _, ok := openAIGPTVersion(model)
+	return ok && major == 6
 }
 
 // applyOpenAIVerbosity drops a verbosity option the model cannot take, leaving a valid one in
@@ -467,10 +565,50 @@ func applyResponsesVerbosity(request map[string]interface{}) {
 // takes — the enum has always documented this clamping; these predicates are what implement it.
 
 // supportsEffortNone reports whether "none" is accepted, i.e. reasoning can be switched off.
-// GPT-5.1 and later only.
+// GPT-5.1 through 5.6, then exactly three GPT-6 models: gpt-6-luna, gpt-6-sol and
+// gpt-6.1-terra.
+//
+// A list past GPT-5, not a bound: no rule on version or tier describes it. gpt-6-astra
+// rejects "none" while its 6.0 siblings accept it, gpt-6.1-sol rejects it while
+// gpt-6.1-terra accepts it, and the whole 6.2 line rejects it. Any other GPT-6 — a
+// later release, or a gated variant such as gpt-6-cyber — is assumed to always reason:
+// "none" then clamps to "low", which every reasoning model accepts, where a wrongly
+// sent "none" fails the whole request.
 func supportsEffortNone(model string) bool {
-	minor, ok := gpt5MinorVersion(model)
-	return ok && minor >= 1
+	if minor, ok := gpt5MinorVersion(model); ok {
+		return minor >= 1
+	}
+	major, minor, ok := openAIGPTVersion(model)
+	if !ok || major != 6 {
+		return false
+	}
+	tier := openAIGPTTier(model)
+	switch minor {
+	case 0:
+		return tier == "luna" || tier == "sol"
+	case 1:
+		return tier == "terra"
+	}
+	return false
+}
+
+// gpt6TakesToolsOnChatAtEffortNone reports the GPT-6 models whose function tools
+// /v1/chat/completions still accepts, on the same condition as gpt-5.6: reasoning
+// switched off. They are exactly the ones that have a "none" level — gpt-6-luna,
+// gpt-6-sol and gpt-6.1-terra.
+//
+// The endpoint applies one rule to every GPT-6: "Function tools with reasoning_effort
+// are not supported for <model> in /v1/chat/completions. To use function tools, use
+// /v1/responses or set reasoning_effort to 'none'". A model that rejects "none" has
+// no way to satisfy it. Verified against the live API on 2026-12-01: with tools and
+// "none", these three return a tool call and the other four return 400.
+//
+// OpenAI's model page for gpt-6.1-terra says "tool calling requires the Responses
+// API". The API does not enforce that today. If it starts to, this is the function to
+// narrow, and TestOpenAIGPT6Live's raw "tools, effort=none" row is what will show it.
+func gpt6TakesToolsOnChatAtEffortNone(model string) bool {
+	major, _, ok := openAIGPTVersion(model)
+	return ok && major == 6 && supportsEffortNone(model)
 }
 
 // supportsEffortMinimal reports whether "minimal" is accepted. It exists only on the original
@@ -481,17 +619,20 @@ func supportsEffortMinimal(model string) bool {
 }
 
 // supportsEffortXHigh reports whether "xhigh" is accepted: gpt-5.4 and later, plus
-// gpt-5.1-codex-max which introduced the level.
+// gpt-5.1-codex-max which introduced the level, and every GPT-6.
 func supportsEffortXHigh(model string) bool {
-	if strings.HasPrefix(model, "gpt-5.1-codex-max") {
+	if strings.HasPrefix(model, "gpt-5.1-codex-max") || isGPT6OrLaterModel(model) {
 		return true
 	}
 	minor, ok := gpt5MinorVersion(model)
 	return ok && minor >= 4
 }
 
-// supportsEffortMax reports whether "max" is accepted: gpt-5.6 and later.
+// supportsEffortMax reports whether "max" is accepted: gpt-5.6 and later, and every GPT-6.
 func supportsEffortMax(model string) bool {
+	if isGPT6OrLaterModel(model) {
+		return true
+	}
 	minor, ok := gpt5MinorVersion(model)
 	return ok && minor >= 6
 }
@@ -592,16 +733,65 @@ func pinnedEffortModel(model string) (string, bool) {
 // OpenAI has not documented this. Reproduced 2026-08-25 across litellm (#33221),
 // LibreChat (#14231, #14355), pipecat (#4043) and ruby_llm (#785) — re-check
 // before removing.
+//
+// Every GPT-6 is affected too, in one of two strengths. The ones with a "none" level
+// (gpt-6-luna, gpt-6-sol, gpt-6.1-terra) behave like gpt-5.6: tools are accepted once
+// reasoning_effort is "none". The rest have no such way out; see
+// ModelRequiresResponsesForTools, which is the stricter subset.
 func ModelRejectsToolsOnChatCompletions(model string) bool {
-	minor, isGPT5 := gpt5MinorVersion(model)
-	if !isGPT5 || minor < 4 {
-		return false
-	}
 	// The non-reasoning chat variants have no reasoning to conflict with tools.
 	// Matched on a "chat" segment rather than isGPT5ChatModel, which is anchored
 	// to the "gpt-5-chat" prefix and so can only ever match minor 0 — below this
 	// bound already. A future "gpt-5.6-chat-latest" needs this to exclude it.
-	return !hasModelSegment(model, "chat")
+	if hasModelSegment(model, "chat") {
+		return false
+	}
+	if isGPT6OrLaterModel(model) {
+		return true
+	}
+	minor, isGPT5 := gpt5MinorVersion(model)
+	return isGPT5 && minor >= 4
+}
+
+// ModelRequiresResponsesForTools reports whether function tools on this model are
+// served by /v1/responses alone: the GPT-6 models that always reason — gpt-6-astra,
+// gpt-6.1-sol and the 6.2 line. /v1/chat/completions still answers plain text for
+// them, but accepts function tools only at reasoning_effort "none", a level these
+// models reject, so pinning the effort, the escape applyOpenAIToolReasoningCarveOut
+// uses for gpt-5.4 through gpt-6.1-terra, does not exist here.
+//
+// A caller that picks the transport per request (one client per request, tools known
+// up front) should send such a request through "openai-responses" whenever this is
+// true, whatever its tool-reasoning policy says: there is no speed-preferring
+// alternative to fall back on. The Chat Completions builders refuse the combination
+// with ErrToolsRequireResponsesAPI instead of sending a request that cannot succeed.
+//
+// The default for GPT-6 and later, with the exceptions listed rather than the other
+// way round: a release or variant this code has not seen inherits it. Guessing
+// wrong in this direction costs a slower transport that still works; the other
+// direction is a 400.
+func ModelRequiresResponsesForTools(model string) bool {
+	if !isGPT6OrLaterModel(model) || hasModelSegment(model, "chat") {
+		return false
+	}
+	return !gpt6TakesToolsOnChatAtEffortNone(model)
+}
+
+// ErrToolsRequireResponsesAPI is returned by the Chat Completions request builders when
+// a request carries function tools for a model that only accepts them on /v1/responses
+// (see ModelRequiresResponsesForTools). Match it with errors.Is to retry the request on
+// the "openai-responses" provider.
+var ErrToolsRequireResponsesAPI = errors.New("function tools require the Responses API for this model")
+
+// checkOpenAIChatToolSupport fails a Chat Completions request that OpenAI would reject
+// for combining function tools with a Responses-only-for-tools model. Failing here names
+// the fix; the API's 400 names only the symptom.
+func checkOpenAIChatToolSupport(model string, options map[string]interface{}) error {
+	if !ModelRequiresResponsesForTools(model) || !hasOpenAIFunctionTools(options) {
+		return nil
+	}
+	return fmt.Errorf("%w: %s takes function tools on /v1/responses only; "+
+		"send tool-carrying requests through the \"openai-responses\" provider", ErrToolsRequireResponsesAPI, model)
 }
 
 // hasOpenAIFunctionTools reports whether any tool will actually reach the Chat
@@ -632,15 +822,20 @@ func hasOpenAIFunctionTools(options map[string]interface{}) bool {
 //   - The gpt-5.6 line reasons by default and fails regardless, so the parameter
 //     must be sent — omitting it is not equivalent to "none".
 //
-// Every affected model accepts "none". Losing reasoning is a real capability
+// Every model handled here accepts "none". Losing reasoning is a real capability
 // reduction, so it logs whenever it happens, including the gpt-5.6 case where the
 // caller set nothing and the model's default reasoning is what gets turned off.
 // Callers wanting both should select the Responses transport.
 //
+// Models that take tools on /v1/responses only are left alone: "none" does not make
+// their tools acceptable here, and most reject the level itself. checkOpenAIChatToolSupport has already refused such a
+// request by the time a builder gets here.
+//
 // Runs after applyOpenAIReasoningEffort to override the level it normalized, and
 // takes the raw options because the merged map excludes "tools".
 func applyOpenAIToolReasoningCarveOut(model string, merged, options map[string]interface{}, logger utils.Logger) {
-	if !ModelRejectsToolsOnChatCompletions(model) || !hasOpenAIFunctionTools(options) {
+	if !ModelRejectsToolsOnChatCompletions(model) || ModelRequiresResponsesForTools(model) ||
+		!hasOpenAIFunctionTools(options) {
 		return
 	}
 
@@ -668,8 +863,12 @@ func applyOpenAIToolReasoningCarveOut(model string, merged, options map[string]i
 
 // modelReasonsByDefaultWithTools reports whether a model reasons without being
 // asked, so a tool-carrying request fails even with reasoning_effort omitted. True
-// from gpt-5.6 on; earlier affected models fail only on an explicit level.
+// from gpt-5.6 on, GPT-6 included; earlier affected models fail only on an explicit
+// level.
 func modelReasonsByDefaultWithTools(model string) bool {
+	if isGPT6OrLaterModel(model) {
+		return true
+	}
 	minor, ok := gpt5MinorVersion(model)
 	return ok && minor >= 6
 }
@@ -733,4 +932,211 @@ func applyResponsesReasoning(request map[string]interface{}) {
 	}
 	reasoning["effort"] = str
 	request["reasoning"] = reasoning
+}
+
+// modelAppendsInstructionsAfterInput reports whether the Responses API places the
+// top-level instructions field after input for this model instead of before it:
+// gpt-6.2 and later. Prompt caching matches on a prefix, so instructions placed last
+// are never part of one — a system prompt sent that way is billed uncached on every
+// request, however stable it is. OpenAI's migration guidance for these models is to
+// send reusable instructions as a developer message at the head of input and keep
+// instructions for guidance that applies to one request only.
+func modelAppendsInstructionsAfterInput(model string) bool {
+	major, minor, ok := openAIGPTVersion(model)
+	return ok && (major > 6 || (major == 6 && minor >= 2))
+}
+
+// applyResponsesInstructionsPlacement moves instructions to a developer message at
+// the head of input for the models where the top-level field defeats prompt caching;
+// see modelAppendsInstructionsAfterInput. gollm's system prompt is the stable part of
+// a request by construction, so it always belongs in the cacheable prefix.
+//
+// An input it does not recognize — one a caller supplied whole through the options —
+// is left as it was, instructions included: a slower request beats a rewritten one.
+//
+// Left alone as well when the server holds the conversation (previous_response_id or
+// conversation) or may come to (store true, which is how the first turn of a chain
+// looks). Instructions apply to one request and are not stored; an input message is,
+// so moving the prompt there would put a copy of it in the stored history, and every
+// later turn of the chain would send the prompt on top of that copy.
+func applyResponsesInstructionsPlacement(model string, request map[string]interface{}) {
+	if !modelAppendsInstructionsAfterInput(model) {
+		return
+	}
+	if stored, _ := request["store"].(bool); stored {
+		return
+	}
+	for _, key := range []string{"previous_response_id", "conversation"} {
+		if v, ok := request[key]; ok && v != nil && v != "" {
+			return
+		}
+	}
+	instructions, ok := request["instructions"].(string)
+	if !ok || instructions == "" {
+		return
+	}
+	developer := map[string]interface{}{"role": "developer", "content": instructions}
+
+	switch input := request["input"].(type) {
+	case string:
+		request["input"] = []map[string]interface{}{developer, {"role": "user", "content": input}}
+	case []map[string]interface{}:
+		request["input"] = append([]map[string]interface{}{developer}, input...)
+	default:
+		return
+	}
+	delete(request, "instructions")
+}
+
+// responsesReplayItems picks out of a response's output the items a tool loop has to
+// send back on its next request: when a reasoning model returns function calls, its
+// reasoning items belong to those calls, and the documented stateless flow is to
+// return every output item in its original order ahead of the tool results. Without
+// them the model starts its reasoning over on each step of the loop.
+//
+// Returns nil unless the output holds both a reasoning item and a function call —
+// for every other response the items the provider rebuilds from the message are
+// equivalent, and nothing changes. Also nil when a reasoning item could not be
+// replayed: with store false the API resolves no item ids, so a reasoning item is
+// only usable if it carries its own encrypted_content.
+//
+// OpenAI's catalogue only. xAI shares this provider's wire format and returns
+// encrypted reasoning too, but replaying it there is untested, so its tool loops stay
+// as they were.
+func responsesReplayItems(model string, output []json.RawMessage, stored bool) *types.ReplayItems {
+	if !isOpenAIFamilyModel(model) {
+		return nil
+	}
+	var (
+		items                      []json.RawMessage
+		hasReasoning, hasFunctions bool
+	)
+	for _, raw := range output {
+		var item struct {
+			Type             string `json:"type"`
+			EncryptedContent string `json:"encrypted_content"`
+		}
+		if err := json.Unmarshal(raw, &item); err != nil {
+			return nil
+		}
+		switch item.Type {
+		case "reasoning":
+			if item.EncryptedContent == "" && !stored {
+				return nil
+			}
+			hasReasoning = true
+		case "function_call":
+			hasFunctions = true
+		case "message":
+		default:
+			// Built-in tool calls and anything newer are not part of a function
+			// tool loop; replaying half of a mixed output is worse than none.
+			return nil
+		}
+		items = append(items, raw)
+	}
+	if !hasReasoning || !hasFunctions {
+		return nil
+	}
+	return &types.ReplayItems{Model: model, Items: items}
+}
+
+// replayItemsAsInput decodes replay items into input items for a request to model. It
+// reports false — leaving the caller to rebuild the turn from the message — when there
+// is nothing to replay, when the items came from another model, whose encrypted
+// reasoning this one cannot read, or when any item is not a JSON object.
+func replayItemsAsInput(replay *types.ReplayItems, model string) ([]map[string]interface{}, bool) {
+	if replay == nil || len(replay.Items) == 0 || replay.Model != model {
+		return nil, false
+	}
+	out := make([]map[string]interface{}, 0, len(replay.Items))
+	for _, raw := range replay.Items {
+		var item map[string]interface{}
+		if err := json.Unmarshal(raw, &item); err != nil || item == nil {
+			return nil, false
+		}
+		// Only what responsesReplayItems captures is sent back. The items travel
+		// through the caller, and may have been stored or deserialized on the way;
+		// an assistant turn must not be able to smuggle in, say, a developer message.
+		switch item["type"] {
+		case "reasoning", "function_call":
+		case "message":
+			if role, _ := item["role"].(string); role != "assistant" {
+				return nil, false
+			}
+		default:
+			return nil, false
+		}
+		out = append(out, item)
+	}
+	return out, true
+}
+
+// responsesEncryptedReasoning is the include value that makes a response carry each
+// reasoning item's encrypted_content.
+const responsesEncryptedReasoning = "reasoning.encrypted_content"
+
+// applyResponsesEncryptedReasoning asks for encrypted reasoning on the requests whose
+// answer may have to be replayed: a reasoning model, function tools, and no server-side
+// storage. responsesReplayItems can only hand back a reasoning item that carries its
+// own encrypted_content, and without it a tool loop silently falls back to dropping
+// the reasoning.
+//
+// OpenAI's current guide says stateless responses include it by default and that this
+// include value is accepted but no longer required. It is sent anyway: it costs
+// nothing where it is redundant, and it is what the o-series and GPT-5 documentation
+// required. A caller's own include entries are kept.
+func applyResponsesEncryptedReasoning(model string, request map[string]interface{}) {
+	if !isOpenAIFamilyModel(model) || !modelNeedsReasoningEffort(model) {
+		return
+	}
+	if stored, _ := request["store"].(bool); stored {
+		return
+	}
+	tools, _ := request["tools"].([]map[string]interface{})
+	hasFunction := false
+	for _, tool := range tools {
+		if tool["type"] == "function" {
+			hasFunction = true
+			break
+		}
+	}
+	if !hasFunction {
+		return
+	}
+
+	switch include := request["include"].(type) {
+	case nil:
+		request["include"] = []string{responsesEncryptedReasoning}
+	case []string:
+		for _, v := range include {
+			if v == responsesEncryptedReasoning {
+				return
+			}
+		}
+		request["include"] = append(append([]string{}, include...), responsesEncryptedReasoning)
+	case []interface{}:
+		for _, v := range include {
+			if v == responsesEncryptedReasoning {
+				return
+			}
+		}
+		request["include"] = append(append([]interface{}{}, include...), responsesEncryptedReasoning)
+	}
+}
+
+// unquoteToolArguments returns a Chat Completions tool call's arguments as the JSON
+// they contain. That API sends them as a string holding JSON ("{\"city\":\"Paris\"}"),
+// where /v1/responses items and streamed fragments carry the JSON itself. Kept as
+// received, ToolCall.GetArguments could not parse them, and a call handed back on the
+// next request was string-encoded a second time on its way out.
+//
+// Arguments that are not a string, or a string that does not hold JSON, are returned
+// unchanged.
+func unquoteToolArguments(raw json.RawMessage) json.RawMessage {
+	var inner string
+	if err := json.Unmarshal(raw, &inner); err != nil || !json.Valid([]byte(inner)) {
+		return raw
+	}
+	return json.RawMessage(inner)
 }

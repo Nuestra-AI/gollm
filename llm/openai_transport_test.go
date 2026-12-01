@@ -25,6 +25,27 @@ func TestResolveOpenAITransport(t *testing.T) {
 		{"prefer-quality moves 5.6", "openai", "gpt-5.6-sol", config.ToolReasoningPreferQuality, "openai-responses"},
 		{"prefer-quality moves 5.4", "openai", "gpt-5.4-mini", config.ToolReasoningPreferQuality, "openai-responses"},
 
+		// Every GPT-6 is affected, so prefer-quality moves all of them. For the ones
+		// that always reason (gpt-6-astra, gpt-6.1-sol, the 6.2 line) it is also the
+		// only way a client built up front can send tools at all.
+		{"prefer-quality moves gpt-6-luna", "openai", "gpt-6-luna", config.ToolReasoningPreferQuality, "openai-responses"},
+		{"prefer-quality moves gpt-6-sol", "openai", "gpt-6-sol", config.ToolReasoningPreferQuality, "openai-responses"},
+		{"prefer-quality moves gpt-6.1-terra", "openai", "gpt-6.1-terra", config.ToolReasoningPreferQuality, "openai-responses"},
+		{"prefer-quality moves gpt-6.1-sol", "openai", "gpt-6.1-sol", config.ToolReasoningPreferQuality, "openai-responses"},
+		{"prefer-quality moves gpt-6.2-sol", "openai", "gpt-6.2-sol", config.ToolReasoningPreferQuality, "openai-responses"},
+		{"prefer-quality moves gpt-6.2-astra", "openai", "gpt-6.2-astra", config.ToolReasoningPreferQuality, "openai-responses"},
+		{"prefer-quality moves gpt-6-astra", "openai", "gpt-6-astra", config.ToolReasoningPreferQuality, "openai-responses"},
+		{"prefer-quality moves a dated gpt-6 snapshot", "openai", "gpt-6.1-terra-2026-09-10", config.ToolReasoningPreferQuality, "openai-responses"},
+		{"prefer-quality moves gpt-60", "openai", "gpt-60", config.ToolReasoningPreferQuality, "openai-responses"},
+		{"prefer-quality moves a future gpt-7", "openai", "gpt-7", config.ToolReasoningPreferQuality, "openai-responses"},
+
+		// prefer-speed never moves a client: plain text on GPT-6 is served by Chat
+		// Completions, and a tool request the model rejects there fails at build time with an error
+		// naming the transport, rather than every request paying for the slower one.
+		{"prefer-speed keeps gpt-6-luna on chat", "openai", "gpt-6-luna", config.ToolReasoningPreferSpeed, "openai"},
+		{"prefer-speed keeps gpt-6.1-terra on chat", "openai", "gpt-6.1-terra", config.ToolReasoningPreferSpeed, "openai"},
+		{"unset keeps gpt-6.2-sol on chat", "openai", "gpt-6.2-sol", "", "openai"},
+
 		// Unaffected models must not be dragged onto a slower endpoint for nothing.
 		{"prefer-quality leaves gpt-4o", "openai", "gpt-4o", config.ToolReasoningPreferQuality, "openai"},
 		{"prefer-quality leaves o3", "openai", "o3", config.ToolReasoningPreferQuality, "openai"},

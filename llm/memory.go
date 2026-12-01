@@ -200,10 +200,14 @@ func (m *Memory) GetMessages() []types.MemoryMessage {
 			CacheControl: msg.CacheControl,
 			ToolCallID:   msg.ToolCallID,
 		}
+		if msg.MultiContent != nil {
+			messages[i].MultiContent = append([]types.ContentPart(nil), msg.MultiContent...)
+		}
 		// Deep copy Metadata map (including nested maps/slices)
 		if msg.Metadata != nil {
 			messages[i].Metadata = deepCopyMap(msg.Metadata)
 		}
+		messages[i].ReplayItems = msg.ReplayItems.Clone()
 		// Deep copy ToolCalls slice including nested Function.Arguments
 		if msg.ToolCalls != nil {
 			messages[i].ToolCalls = make([]types.ToolCall, len(msg.ToolCalls))

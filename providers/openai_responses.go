@@ -341,6 +341,8 @@ func (p *OpenAIResponsesProvider) finishRequest(request map[string]interface{}) 
 	applyResponsesVerbosity(request)
 	applyResponsesReasoning(request)
 	applyResponsesStore(request)
+	applyResponsesEncryptedReasoning(p.model, request)
+	applyResponsesInstructionsPlacement(p.model, request)
 	translateResponseFormatToText(request)
 	allowed := p.allowedParams
 	if allowed == nil {
@@ -506,6 +508,17 @@ func (p *OpenAIResponsesProvider) convertMessagesToInput(messages []types.Memory
 			continue
 		}
 
+		// A turn the provider asked to have back verbatim: a reasoning model's tool
+		// calls together with the reasoning that produced them. Sent as received, in
+		// place of the function_call items rebuilt below, which would drop the
+		// reasoning.
+		if msg.Role == "assistant" {
+			if replayed, ok := replayItemsAsInput(msg.ReplayItems, p.model); ok {
+				input = append(input, replayed...)
+				continue
+			}
+		}
+
 		// Assistant messages with tool calls
 		if len(msg.ToolCalls) > 0 {
 			// Each tool call becomes a separate function_call input item
@@ -612,6 +625,18 @@ func (p *OpenAIResponsesProvider) parseResponseInternal(body []byte) (string, *t
 		} `json:"usage"`
 		// The tier the request was served on, which scales the price of every count above.
 		ServiceTier string `json:"service_tier"`
+		// Why a response with status "incomplete" stopped: "max_output_tokens",
+		// "content_filter", and others the API adds over time.
+		IncompleteDetails *struct {
+			Reason string `json:"reason"`
+		} `json:"incomplete_details"`
+		// Set on status "failed".
+		Error *struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+		// Echoed from the request; decides whether item ids can be resolved later.
+		Store bool `json:"store"`
 	}
 
 	if err := json.Unmarshal(body, &response); err != nil {
@@ -634,6 +659,20 @@ func (p *OpenAIResponsesProvider) parseResponseInternal(body []byte) (string, *t
 			AudioCompletionTokens:  response.Usage.OutputTokensDetails.AudioTokens,
 		},
 		ServiceTier: response.ServiceTier,
+	}
+
+	// A truncated response is still a 200 with whatever output it got to. Recording
+	// why it stopped is the only way a caller can tell cut-off text from finished
+	// text; this is the non-stream counterpart of the stream's finish_reason.
+	incompleteReason := ""
+	if response.Status == "incomplete" {
+		if response.IncompleteDetails != nil {
+			incompleteReason = response.IncompleteDetails.Reason
+		}
+		details.Metadata = map[string]interface{}{
+			"status":            response.Status,
+			"incomplete_reason": incompleteReason,
+		}
 	}
 
 	// Collect text, function calls, and web search data
@@ -703,6 +742,18 @@ func (p *OpenAIResponsesProvider) parseResponseInternal(body []byte) (string, *t
 		}
 	}
 
+	// A finished reasoning-model response with tool calls has to go back whole on the
+	// next request of the loop; see responsesReplayItems. Decoded a second time, raw,
+	// because the items are replayed as received rather than as parsed above.
+	if len(details.ToolCalls) > 0 && response.Status != "incomplete" && response.Status != "failed" {
+		var raw struct {
+			Output []json.RawMessage `json:"output"`
+		}
+		if err := json.Unmarshal(body, &raw); err == nil {
+			details.ReplayItems = responsesReplayItems(p.model, raw.Output, response.Store)
+		}
+	}
+
 	// If we had web search output, also add the message items for parseWebSearchResponse
 	if hasWebSearch {
 		for _, item := range response.Output {
@@ -759,6 +810,21 @@ func (p *OpenAIResponsesProvider) parseResponseInternal(body []byte) (string, *t
 	// never suppresses it; alone, it is the reason this response is empty.
 	if refusal != "" {
 		return "", details, fmt.Errorf("%w: %s", types.ErrRefusal, refusal)
+	}
+
+	// A reasoning model spends max_output_tokens on reasoning before it writes
+	// anything, so a budget that is too small ends here: status "incomplete", no
+	// message item, every output token a reasoning token. Say so — "no content"
+	// alone reads as a model or parser fault when the fix is a larger budget.
+	switch response.Status {
+	case "incomplete":
+		return "", details, fmt.Errorf("%w: no content in response (status: incomplete, reason: %q, output_tokens: %d, reasoning_tokens: %d)",
+			types.ErrIncomplete, incompleteReason, response.Usage.OutputTokens, response.Usage.OutputTokensDetails.ReasoningTokens)
+	case "failed":
+		if response.Error != nil && response.Error.Message != "" {
+			return "", details, fmt.Errorf("no content in response (status: failed, error: %s)", response.Error.Message)
+		}
+		return "", details, fmt.Errorf("no content in response (status: failed)")
 	}
 
 	return "", details, fmt.Errorf("no content in response")
@@ -936,7 +1002,7 @@ func (p *OpenAIResponsesProvider) ParseStreamResponse(chunk []byte) (string, err
 	switch event.Type {
 	case "response.output_text.delta":
 		return event.Delta, nil
-	case "response.completed", "response.done":
+	case "response.completed", "response.incomplete", "response.done":
 		return "", io.EOF
 	case "":
 		// Some events don't have a type at top level — try delta directly
@@ -982,7 +1048,10 @@ func (p *OpenAIResponsesProvider) ParseStreamResponseRich(chunk []byte) (types.S
 				Message string `json:"message"`
 			} `json:"error"`
 			ServiceTier string `json:"service_tier"`
-			Usage       struct {
+			// The terminal event repeats the whole response, output included.
+			Output []json.RawMessage `json:"output"`
+			Store  bool              `json:"store"`
+			Usage  struct {
 				InputTokens        int `json:"input_tokens"`
 				OutputTokens       int `json:"output_tokens"`
 				TotalTokens        int `json:"total_tokens"`
@@ -1034,11 +1103,17 @@ func (p *OpenAIResponsesProvider) ParseStreamResponseRich(chunk []byte) (types.S
 		// (e.g. max_output_tokens) is a truncated-but-valid response, the analog of
 		// chat finish_reason "length", so it finishes rather than errors.
 		u := event.Response.Usage
+		// Only a completed response is replayed; a truncated one may end mid-call.
+		var replay *types.ReplayItems
+		if event.Type == "response.completed" {
+			replay = responsesReplayItems(p.model, event.Response.Output, event.Response.Store)
+		}
 		return types.StreamChunk{
 			Kind:         "finish",
 			FinishReason: event.Response.Status,
 			Model:        event.Response.Model,
 			ServiceTier:  event.Response.ServiceTier,
+			ReplayItems:  replay,
 			Usage: &types.TokenUsage{
 				PromptTokens:           u.InputTokens,
 				CompletionTokens:       u.OutputTokens,

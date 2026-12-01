@@ -29,6 +29,10 @@ type PromptMessage struct {
 	Name         string              `json:"name,omitempty"`          // Optional name identifier for the message
 	ToolCalls    []ToolCall          `json:"tool_calls,omitempty"`    // Optional tool calls requested by the LLM
 	ToolCallID   string              `json:"tool_call_id,omitempty"`  // ID of the tool call this message responds to
+	// ReplayItems carries types.ResponseDetails.ReplayItems (or a stream's finish
+	// token Metadata["replay_items"]) back to the provider on the assistant message
+	// that records that response. See types.ReplayItems.
+	ReplayItems *types.ReplayItems `json:"replay_items,omitempty"`
 }
 
 // ToolCall represents a request from the LLM to use a specific tool.
@@ -394,6 +398,7 @@ func promptMessagesToMemoryMessages(msgs []PromptMessage) []types.MemoryMessage 
 			CacheControl: string(m.CacheType),
 			ToolCalls:    toolCalls,
 			ToolCallID:   m.ToolCallID,
+			ReplayItems:  m.ReplayItems,
 		}
 	}
 	return out
