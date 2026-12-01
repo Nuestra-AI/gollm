@@ -122,3 +122,51 @@ func TestMergeResponsesOptionsTemperatureKeptForGPT4o(t *testing.T) {
 
 	assert.Equal(t, 0.7, merged["temperature"])
 }
+
+// GPT-6 on /v1/responses had the same gap as on Chat Completions: temperature was
+// forwarded and the effort dropped, because both checks keyed on the "gpt-5" prefix.
+func TestMergeResponsesOptionsSamplingRemovedForGPT6(t *testing.T) {
+	for _, model := range gpt6Models {
+		provider := map[string]interface{}{"temperature": 0.7, "top_p": 0.9}
+		request := map[string]interface{}{"presence_penalty": 0.1, "frequency_penalty": 0.1}
+
+		merged := mergeOpenAIResponsesOptions(model, provider, request, nil)
+
+		for _, key := range []string{"temperature", "top_p", "presence_penalty", "frequency_penalty"} {
+			assert.NotContains(t, merged, key, model)
+		}
+	}
+}
+
+func TestMergeResponsesOptionsReasoningEffortKeptForGPT6(t *testing.T) {
+	for _, model := range gpt6Models {
+		merged := mergeOpenAIResponsesOptions(model, nil, map[string]interface{}{"reasoning_effort": "medium"}, nil)
+
+		assert.Equal(t, "medium", merged["reasoning_effort"], model)
+	}
+}
+
+func TestMergeResponsesOptionsReasoningEffortClampedForGPT6(t *testing.T) {
+	// "none" survives only where the model can switch reasoning off.
+	for model, want := range map[string]string{
+		"gpt-6-luna":    "none",
+		"gpt-6.1-terra": "none",
+		"gpt-6-astra":   "low",
+		"gpt-6.1-sol":   "low",
+		"gpt-6.2-sol":   "low",
+		"gpt-6.2-astra": "low",
+	} {
+		merged := mergeOpenAIResponsesOptions(model, map[string]interface{}{"reasoning_effort": "none"}, nil, nil)
+
+		assert.Equal(t, want, merged["reasoning_effort"], model)
+	}
+}
+
+func TestMergeResponsesOptionsMaxTokensConvertedForGPT6(t *testing.T) {
+	for _, model := range gpt6Models {
+		merged := mergeOpenAIResponsesOptions(model, map[string]interface{}{"max_tokens": 100}, nil, nil)
+
+		assert.Equal(t, 100, merged["max_output_tokens"], model)
+		assert.NotContains(t, merged, "max_tokens", model)
+	}
+}

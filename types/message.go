@@ -2,6 +2,8 @@
 // It helps avoid import cycles while providing common data structures.
 package types
 
+import "encoding/json"
+
 // ContentPartType represents the type of content in a multimodal message.
 type ContentPartType string
 
@@ -94,6 +96,45 @@ type MemoryMessage struct {
 	Metadata     map[string]interface{} // Additional provider-specific metadata
 	ToolCalls    []ToolCall             // Tool calls requested by the assistant (only for role="assistant")
 	ToolCallID   string                 // ID of the tool call this message responds to (only for role="tool")
+	// ReplayItems is ResponseDetails.ReplayItems from the response this assistant
+	// message records, handed back unchanged. The provider and model that issued them
+	// send them in place of the items they would otherwise rebuild from Content and
+	// ToolCalls; any other provider or model ignores them. Keep ToolCalls populated
+	// as well, so the same history still works there.
+	ReplayItems *ReplayItems
+}
+
+// ReplayItems is a set of provider output items that have to be sent back verbatim on
+// the next request of a tool loop, in addition to the tool results.
+//
+// The OpenAI Responses provider sets one when a reasoning model returns tool calls: the
+// model's encrypted reasoning rides along with the calls, and a follow-up request that
+// omits it makes the model reason from scratch — or, depending on the model, is
+// rejected.
+//
+// Opaque to callers. Copy the pointer from ResponseDetails.ReplayItems (or a stream's
+// finish token Metadata["replay_items"]) onto the assistant message that records the
+// response — MemoryMessage.ReplayItems or llm.PromptMessage.ReplayItems — and persist
+// it as JSON if the loop outlives the process. Do not edit, reorder or filter Items.
+type ReplayItems struct {
+	// Model is the model the request was sent to. Reasoning is encrypted for the
+	// model that produced it, so the items are replayed only to that same model; a
+	// history that moves to another one is sent without them.
+	Model string `json:"model"`
+	// Items are the output items as the provider returned them, in order.
+	Items []json.RawMessage `json:"items"`
+}
+
+// Clone returns a deep copy, or nil for a nil receiver.
+func (r *ReplayItems) Clone() *ReplayItems {
+	if r == nil {
+		return nil
+	}
+	out := &ReplayItems{Model: r.Model, Items: make([]json.RawMessage, len(r.Items))}
+	for i, item := range r.Items {
+		out.Items[i] = append(json.RawMessage(nil), item...)
+	}
+	return out
 }
 
 // HasMultiContent returns true if the message contains multimodal content.
@@ -239,4 +280,10 @@ type ResponseDetails struct {
 	// priority a premium — so a cost record without it can be wrong by 2x on
 	// counts that are perfectly accurate. Empty when the provider reports none.
 	ServiceTier string `json:"service_tier,omitempty"`
+	// ReplayItems is what the next request of a tool loop has to send back besides
+	// the tool results; see the ReplayItems type. Nil when there is nothing to
+	// replay, which is every response but a completed one from the OpenAI Responses
+	// API in which a reasoning model returned tool calls together with reasoning
+	// items the provider can send back.
+	ReplayItems *ReplayItems `json:"replay_items,omitempty"`
 }

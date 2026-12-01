@@ -28,6 +28,10 @@ type StreamChunk struct {
 	// ExtraToolCallDeltas carries additional fragments when one chunk opens
 	// multiple parallel calls; the loop emits them as subsequent tokens.
 	ExtraToolCallDeltas []*ToolCallDelta
+	// ReplayItems is the streamed counterpart of ResponseDetails.ReplayItems, set on
+	// the finish chunk. The stream loop surfaces it as the finish token's
+	// Metadata["replay_items"] (a *ReplayItems).
+	ReplayItems *ReplayItems
 }
 
 // ToolCallDelta is one incremental fragment of a streamed tool/function call.

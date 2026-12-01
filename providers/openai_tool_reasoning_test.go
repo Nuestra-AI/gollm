@@ -36,7 +36,7 @@ func TestChatToolsCarveOutPinsEffortNone(t *testing.T) {
 
 	// An explicit effort is what these models reject, so it must become "none".
 	t.Run("caller set an effort", func(t *testing.T) {
-		for _, model := range []string{"gpt-5.4", "gpt-5.4-mini", "gpt-5.5", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"} {
+		for _, model := range []string{"gpt-5.4", "gpt-5.4-mini", "gpt-5.5", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-luna", "gpt-6-sol"} {
 			t.Run(model, func(t *testing.T) {
 				p := NewOpenAIProvider("sk-test", model, nil)
 				opts := map[string]interface{}{"reasoning_effort": "high"}
@@ -58,7 +58,7 @@ func TestChatToolsCarveOutPinsEffortNone(t *testing.T) {
 	// The gpt-5.6 line reasons by default, so silence is not a carve-out: the
 	// parameter has to be sent even though the caller set nothing.
 	t.Run("no effort set, model reasons by default", func(t *testing.T) {
-		for _, model := range []string{"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"} {
+		for _, model := range []string{"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-luna", "gpt-6-sol"} {
 			t.Run(model, func(t *testing.T) {
 				p := NewOpenAIProvider("sk-test", model, nil)
 				body, err := p.PrepareRequest("hi", tools)
@@ -106,6 +106,24 @@ func TestChatToolsCarveOutLeavesReasoningAlone(t *testing.T) {
 			name:    "affected model without tools",
 			model:   "gpt-5.6-sol",
 			options: map[string]interface{}{"reasoning_effort": "high"},
+		},
+		{
+			name:    "gpt-6-sol without tools",
+			model:   "gpt-6-sol",
+			options: map[string]interface{}{"reasoning_effort": "high"},
+		},
+		{
+			// Responses-only-for-tools models never get "none" pinned: tools fail on
+			// Chat Completions at every level, and
+			// gpt-6.1-sol and the 6.2 line reject "none" itself.
+			name:    "gpt-6.1-sol without tools",
+			model:   "gpt-6.1-sol",
+			options: map[string]interface{}{"reasoning_effort": "high"},
+		},
+		{
+			name:    "gpt-6.2 with only web_search",
+			model:   "gpt-6.2-astra",
+			options: map[string]interface{}{"tools": []utils.Tool{{Type: "web_search"}}, "reasoning_effort": "high"},
 		},
 		{
 			name:    "below the bound with tools",
@@ -172,19 +190,21 @@ func TestChatToolsCarveOutCoversEveryRequestPath(t *testing.T) {
 		},
 	}
 
-	for name, build := range paths {
-		t.Run(name, func(t *testing.T) {
-			p := NewOpenAIProvider("sk-test", "gpt-5.6-sol", nil)
-			body, err := build(p)
-			if err != nil {
-				t.Fatalf("%s returned error: %v", name, err)
-			}
-			effort, present := reasoningEffortIn(t, body)
-			if !present || effort != string(types.ReasoningEffortNone) {
-				t.Errorf("%s: reasoning_effort = %q (present=%v), want none; "+
-					"this request would be rejected by the API. body=%s",
-					name, effort, present, body)
-			}
-		})
+	for _, model := range []string{"gpt-5.6-sol", "gpt-6-luna", "gpt-6-sol"} {
+		for name, build := range paths {
+			t.Run(model+"/"+name, func(t *testing.T) {
+				p := NewOpenAIProvider("sk-test", model, nil)
+				body, err := build(p)
+				if err != nil {
+					t.Fatalf("%s returned error: %v", name, err)
+				}
+				effort, present := reasoningEffortIn(t, body)
+				if !present || effort != string(types.ReasoningEffortNone) {
+					t.Errorf("%s: reasoning_effort = %q (present=%v), want none; "+
+						"this request would be rejected by the API. body=%s",
+						name, effort, present, body)
+				}
+			})
+		}
 	}
 }

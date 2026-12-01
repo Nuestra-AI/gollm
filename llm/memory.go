@@ -200,10 +200,26 @@ func (m *Memory) GetMessages() []types.MemoryMessage {
 			CacheControl: msg.CacheControl,
 			ToolCallID:   msg.ToolCallID,
 		}
+		if msg.MultiContent != nil {
+			messages[i].MultiContent = make([]types.ContentPart, len(msg.MultiContent))
+			for j, part := range msg.MultiContent {
+				// The image fields are pointers; copy what they point to as well.
+				if part.ImageURL != nil {
+					imageURL := *part.ImageURL
+					part.ImageURL = &imageURL
+				}
+				if part.Source != nil {
+					source := *part.Source
+					part.Source = &source
+				}
+				messages[i].MultiContent[j] = part
+			}
+		}
 		// Deep copy Metadata map (including nested maps/slices)
 		if msg.Metadata != nil {
 			messages[i].Metadata = deepCopyMap(msg.Metadata)
 		}
+		messages[i].ReplayItems = msg.ReplayItems.Clone()
 		// Deep copy ToolCalls slice including nested Function.Arguments
 		if msg.ToolCalls != nil {
 			messages[i].ToolCalls = make([]types.ToolCall, len(msg.ToolCalls))

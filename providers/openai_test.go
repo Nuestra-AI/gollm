@@ -25,6 +25,17 @@ func TestNeedsMaxCompletionTokens(t *testing.T) {
 		{"gpt-4o-mini", true, "GPT-4o mini model should use max_completion_tokens"},
 		{"gpt-5", true, "GPT-5 model should use max_completion_tokens"},
 		{"gpt-5.4-pro", true, "GPT-5.4 Pro model should use max_completion_tokens"},
+		// GPT-6 was first sent max_tokens, because the check keyed on the "gpt-5" prefix.
+		{"gpt-6-luna", true, "GPT-6 Luna model should use max_completion_tokens"},
+		{"gpt-6-sol", true, "GPT-6 Sol model should use max_completion_tokens"},
+		{"gpt-6.1-terra", true, "GPT-6.1 Terra model should use max_completion_tokens"},
+		{"gpt-6.1-sol", true, "GPT-6.1 Sol model should use max_completion_tokens"},
+		{"gpt-6.2-sol", true, "GPT-6.2 Sol model should use max_completion_tokens"},
+		{"gpt-6.2-astra", true, "GPT-6.2 Astra model should use max_completion_tokens"},
+		{"gpt-6.1-terra-2026-09-10", true, "a dated GPT-6 snapshot should use max_completion_tokens"},
+		{"gpt-6-astra", true, "GPT-6 Astra model should use max_completion_tokens"},
+		{"gpt-60", true, "gpt-60 reads as 6.0 and is still not a legacy model"},
+		{"gpt-7", true, "a later major should not fall back to max_tokens"},
 		// The o-series is o<digit>. A bare "o" prefix is not the o-series, and treating it as
 		// one sends max_completion_tokens to models that only accept max_tokens. This case
 		// previously expected true, from a substring match that also caught "omni-moderation"

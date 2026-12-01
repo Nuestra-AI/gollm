@@ -103,6 +103,22 @@ func TestRejectsToolsOnChatCompletions(t *testing.T) {
 		{"gpt-5.4-mini", "gpt-5.4-mini", true},
 		{"gpt-5.4-pro", "gpt-5.4-pro", true},
 
+		// Every GPT-6 is restricted. The ones with a "none" level accept tools at that
+		// level, like gpt-5.6; for the rest nothing gets tools through this endpoint,
+		// which ModelRequiresResponsesForTools reports separately.
+		{"gpt-6-luna", "gpt-6-luna", true},
+		{"gpt-6-sol", "gpt-6-sol", true},
+		{"gpt-6.1-terra", "gpt-6.1-terra", true},
+		{"gpt-6.1-sol", "gpt-6.1-sol", true},
+		{"gpt-6.2-sol", "gpt-6.2-sol", true},
+		{"gpt-6.2-astra", "gpt-6.2-astra", true},
+		{"gpt-6-astra", "gpt-6-astra", true},
+		{"gpt-6-cyber", "gpt-6-cyber", true},
+		{"gpt-6 healthcare configuration", "gpt-6.2-sol-healthcare", true},
+		{"gpt-6 dated snapshot", "gpt-6.1-terra-2026-09-10", true},
+		{"gpt-60", "gpt-60", true},
+		{"future gpt-7", "gpt-7", true},
+
 		// Below the bound: unconfirmed, so left on Chat Completions.
 		{"gpt-5.3", "gpt-5.3", false},
 		{"gpt-5.2", "gpt-5.2", false},
@@ -151,6 +167,20 @@ func TestRouteOpenAIProvider(t *testing.T) {
 		{"gpt-5.4 stays on chat", "openai", "gpt-5.4", "openai"},
 		{"gpt-5.3 stays on chat", "openai", "gpt-5.3", "openai"},
 		{"leaves gpt-4o alone", "openai", "gpt-4o", "openai"},
+		// GPT-6 stays too. Chat Completions serves its plain-text requests, and the
+		// registry resolves a provider before any request exists, so it cannot know
+		// whether tools are coming; tool requests these models reject are refused at build time
+		// (ErrToolsRequireResponsesAPI) rather than every request being moved here.
+		{"gpt-6-luna stays on chat", "openai", "gpt-6-luna", "openai"},
+		{"gpt-6-sol stays on chat", "openai", "gpt-6-sol", "openai"},
+		{"gpt-6.1-terra stays on chat", "openai", "gpt-6.1-terra", "openai"},
+		{"gpt-6.1-sol stays on chat", "openai", "gpt-6.1-sol", "openai"},
+		{"gpt-6.2-sol stays on chat", "openai", "gpt-6.2-sol", "openai"},
+		{"gpt-6.2-astra stays on chat", "openai", "gpt-6.2-astra", "openai"},
+		{"gpt-6-astra stays on chat", "openai", "gpt-6-astra", "openai"},
+		{"gpt-6 dated snapshot stays on chat", "openai", "gpt-6.1-terra-2026-09-10", "openai"},
+		{"gpt-60 stays on chat", "openai", "gpt-60", "openai"},
+		{"future gpt-7 stays on chat", "openai", "gpt-7", "openai"},
 
 		// Explicit choices are never rewritten, in either direction.
 		{"explicit responses stays", "openai-responses", "gpt-4o", "openai-responses"},

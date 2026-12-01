@@ -253,16 +253,35 @@ func TestSetDefaultOptionsForwardsSupportedSampling(t *testing.T) {
 	})
 
 	t.Run("reasoning models still drop the sampling family", func(t *testing.T) {
-		p := NewOpenAIProvider("sk-t", "gpt-5.6-sol", nil)
-		p.SetDefaultOptions(cfg)
-		body, err := p.PrepareRequest("hi", map[string]interface{}{})
-		if err != nil {
-			t.Fatalf("PrepareRequest returned error: %v", err)
+		for _, model := range append([]string{"gpt-5.6-sol"}, gpt6Models...) {
+			p := NewOpenAIProvider("sk-t", model, nil)
+			p.SetDefaultOptions(cfg)
+			body, err := p.PrepareRequest("hi", map[string]interface{}{})
+			if err != nil {
+				t.Fatalf("PrepareRequest returned error: %v", err)
+			}
+			request := bodyKeys(t, body)
+			for _, key := range []string{"temperature", "top_p", "frequency_penalty", "presence_penalty"} {
+				if _, present := request[key]; present {
+					t.Errorf("forwarded %q to %s, a reasoning model, which rejects it", key, model)
+				}
+			}
 		}
-		request := bodyKeys(t, body)
-		for _, key := range []string{"temperature", "top_p", "frequency_penalty", "presence_penalty"} {
-			if _, present := request[key]; present {
-				t.Errorf("forwarded %q to a reasoning model, which rejects it", key)
+	})
+
+	t.Run("reasoning models drop the sampling family on responses too", func(t *testing.T) {
+		for _, model := range append([]string{"gpt-5.6-sol"}, gpt6Models...) {
+			p := NewOpenAIResponsesProvider("sk-t", model, nil)
+			p.SetDefaultOptions(cfg)
+			body, err := p.PrepareRequest("hi", map[string]interface{}{})
+			if err != nil {
+				t.Fatalf("PrepareRequest returned error: %v", err)
+			}
+			request := bodyKeys(t, body)
+			for _, key := range []string{"temperature", "top_p"} {
+				if _, present := request[key]; present {
+					t.Errorf("forwarded %q to %s, a reasoning model, which rejects it", key, model)
+				}
 			}
 		}
 	})

@@ -35,6 +35,14 @@ func ResolveOpenAITransport(cfg *config.Config) {
 // Applies only to the bare "openai" provider — an explicit transport outranks a
 // policy — and only to affected models, so prefer-quality does not drag gpt-4o onto
 // a slower endpoint.
+//
+// Models that take tools on /v1/responses only (providers.ModelRequiresResponsesForTools:
+// most of GPT-6) are not moved under prefer-speed either. A client is bound to one
+// transport before any request exists, so moving it would put every plain-text request
+// on the slower endpoint for the sake of tool requests that may never come; the Chat
+// Completions builders refuse the tool-carrying ones instead. A caller that knows a
+// request's tools before building its client should pick the transport from that
+// predicate directly.
 func applyToolReasoningPolicy(cfg *config.Config) {
 	if cfg.Provider != "openai" || cfg.ToolReasoning != config.ToolReasoningPreferQuality {
 		return

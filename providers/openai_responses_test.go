@@ -648,6 +648,11 @@ func TestIsGPT5Model(t *testing.T) {
 	for _, model := range []string{"gpt-4o", "gpt-4.1", "o3", "gpt-3.5-turbo"} {
 		assert.False(t, isGPT5Model(model), "expected %q to NOT be GPT-5", model)
 	}
+	// GPT-6 is its own family. The GPT-5 rules built on this predicate are bounds on
+	// the GPT-5 minor version, and GPT-6 does not continue them.
+	for _, model := range gpt6Models {
+		assert.False(t, isGPT5Model(model), "expected %q to NOT be GPT-5", model)
+	}
 }
 
 func TestModelNeedsNoTemperature(t *testing.T) {
@@ -657,6 +662,10 @@ func TestModelNeedsNoTemperature(t *testing.T) {
 	}
 	// GPT-5 family should reject temperature
 	for _, model := range []string{"gpt-5", "gpt-5.4", "gpt-5-mini"} {
+		assert.True(t, modelNeedsNoTemperature(model), "expected %q to need no temperature", model)
+	}
+	// GPT-6 family should reject temperature
+	for _, model := range gpt6Models {
 		assert.True(t, modelNeedsNoTemperature(model), "expected %q to need no temperature", model)
 	}
 	// GPT-4o, GPT-4.1, GPT-4 should support temperature
@@ -688,6 +697,9 @@ func TestModelNeedsMaxCompletionTokens(t *testing.T) {
 	for _, model := range []string{"o1", "o3", "o4-mini", "gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini", "gpt-4.5-preview", "chatgpt-4o-latest", "gpt-5", "gpt-5.4"} {
 		assert.True(t, modelNeedsMaxCompletionTokens(model), "expected %q to need max_completion_tokens", model)
 	}
+	for _, model := range gpt6Models {
+		assert.True(t, modelNeedsMaxCompletionTokens(model), "expected %q to need max_completion_tokens", model)
+	}
 	// Legacy models should use max_tokens
 	for _, model := range []string{"gpt-4", "gpt-4-turbo", "gpt-3.5-turbo", "babbage-002", "davinci-002"} {
 		assert.False(t, modelNeedsMaxCompletionTokens(model), "expected %q to use max_tokens", model)
@@ -697,6 +709,9 @@ func TestModelNeedsMaxCompletionTokens(t *testing.T) {
 func TestModelNeedsReasoningEffort(t *testing.T) {
 	// Reasoning models should support reasoning_effort
 	for _, model := range []string{"o1", "o3", "o4-mini", "gpt-5", "gpt-5.4", "gpt-5-mini"} {
+		assert.True(t, modelNeedsReasoningEffort(model), "expected %q to support reasoning_effort", model)
+	}
+	for _, model := range gpt6Models {
 		assert.True(t, modelNeedsReasoningEffort(model), "expected %q to support reasoning_effort", model)
 	}
 	// Non-reasoning models should not

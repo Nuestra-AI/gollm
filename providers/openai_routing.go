@@ -9,7 +9,10 @@ import "strings"
 // routeOpenAIProvider substitutes "openai-responses" for models /v1/chat/completions
 // cannot serve at all. Models it can serve stay there — /v1/responses measures
 // several times slower — including gpt-5.4+, whose conditional tool restriction is
-// handled by applyOpenAIToolReasoningCarveOut instead.
+// handled by applyOpenAIToolReasoningCarveOut instead, and GPT-6, which Chat
+// Completions serves for plain text. Whether a request carries tools is not known
+// here; see ModelRequiresResponsesForTools for the GPT-6 models that need
+// /v1/responses once it does.
 //
 // Only the bare "openai" name routes; gating on it first is what keeps Gemini and
 // OpenRouter ids away from the patterns below. "openai-chat" and unrecognized
