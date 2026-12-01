@@ -42,7 +42,11 @@ Nothing to change in the caller for these:
   was written returns an error that matches `types.ErrIncomplete` and names the reason and
   the reasoning token count. It is not retried: the same request stops in the same place,
   and each attempt is billed in full. When partial text is returned there is no error, and
-  `ResponseDetails.Metadata["status"]` and `["incomplete_reason"]` are set.
+  `ResponseDetails.Metadata["status"]` and `["incomplete_reason"]` are set. Tool calls in a
+  truncated reply are dropped (`Metadata["dropped_tool_calls"]` holds the count), because the
+  last one may stop partway through its arguments. A stream cannot take back calls it has
+  already delivered: there the finish token's `finish_reason` is `incomplete`, and the caller
+  should discard that turn's tool calls.
 
 ## What the caller has to do
 

@@ -1414,3 +1414,56 @@ func TestSchemaRequestChecksProviderLevelTools(t *testing.T) {
 	_, err = p.PrepareRequestWithSchema("hi", map[string]interface{}{}, schema)
 	require.NoError(t, err)
 }
+
+// TestResponsesIncompleteDropsToolCalls: a response cut off by max_output_tokens can end
+// inside a function call. Its arguments are then half a JSON object, and handing that to
+// a caller as a finished call would run a tool on garbage or fail far from the cause.
+func TestResponsesIncompleteDropsToolCalls(t *testing.T) {
+	p := NewOpenAIResponsesProvider("sk-test", "gpt-6.2-sol", nil)
+
+	t.Run("calls only", func(t *testing.T) {
+		body := []byte(`{"id":"resp_1","status":"incomplete","model":"gpt-6.2-sol",
+			"incomplete_details":{"reason":"max_output_tokens"},
+			"output":[{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"abc"},
+			{"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup","status":"incomplete","arguments":"{\"city\":\"Par"}],
+			"usage":{"input_tokens":40,"output_tokens":64,"total_tokens":104,
+			"output_tokens_details":{"reasoning_tokens":50}}}`)
+
+		text, details, err := p.ParseResponseWithUsage(body)
+		require.ErrorIs(t, err, types.ErrIncomplete)
+		assert.Empty(t, text)
+		assert.Contains(t, err.Error(), "tool_calls_dropped: 1")
+		require.NotNil(t, details)
+		assert.Empty(t, details.ToolCalls)
+		assert.Nil(t, details.ReplayItems)
+		assert.Equal(t, 1, details.Metadata["dropped_tool_calls"])
+		assert.Equal(t, 50, details.TokenUsage.ReasoningTokens)
+	})
+
+	// Partial text is still returned, flagged as before, without the unfinished call.
+	t.Run("text and a call", func(t *testing.T) {
+		body := []byte(`{"id":"resp_1","status":"incomplete","model":"gpt-6.2-sol",
+			"incomplete_details":{"reason":"max_output_tokens"},
+			"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Let me check"}]},
+			{"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup","status":"incomplete","arguments":"{\"ci"}],
+			"usage":{"input_tokens":40,"output_tokens":64,"total_tokens":104}}`)
+
+		text, details, err := p.ParseResponseWithUsage(body)
+		require.NoError(t, err)
+		assert.Equal(t, "Let me check", text)
+		assert.Empty(t, details.ToolCalls)
+		assert.Equal(t, "incomplete", details.Metadata["status"])
+	})
+
+	// A completed response keeps its calls.
+	t.Run("completed is untouched", func(t *testing.T) {
+		body := []byte(`{"id":"resp_1","status":"completed","model":"gpt-6.2-sol",
+			"output":[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup","status":"completed","arguments":"{\"city\":\"Paris\"}"}],
+			"usage":{"input_tokens":40,"output_tokens":20,"total_tokens":60}}`)
+
+		_, details, err := p.ParseResponseWithUsage(body)
+		require.NoError(t, err)
+		require.Len(t, details.ToolCalls, 1)
+		assert.Nil(t, details.Metadata)
+	})
+}

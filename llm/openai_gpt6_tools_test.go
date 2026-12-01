@@ -497,7 +497,12 @@ func TestMemoryGetMessagesKeepsMultiContent(t *testing.T) {
 		t.Fatalf("MultiContent was not copied: %+v", got)
 	}
 	got[0].MultiContent[0].Text = "changed"
-	if again := memory.GetMessages(); again[0].MultiContent[0].Text != "what is this?" {
+	got[0].MultiContent[1].ImageURL.URL = "https://example.com/changed.png"
+	again := memory.GetMessages()
+	if again[0].MultiContent[0].Text != "what is this?" {
 		t.Errorf("the returned slice shares its backing array with memory")
+	}
+	if again[0].MultiContent[1].ImageURL.URL != "https://example.com/a.png" {
+		t.Errorf("the returned image URL is the one memory holds, not a copy")
 	}
 }

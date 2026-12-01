@@ -742,6 +742,18 @@ func (p *OpenAIResponsesProvider) parseResponseInternal(body []byte) (string, *t
 		}
 	}
 
+	// A response cut off mid-turn may end inside a function call, leaving arguments
+	// that are not valid JSON, or after only some of the calls the model meant to
+	// make. Neither is safe to run, so a truncated response keeps its text and loses
+	// its calls; with no text it ends in types.ErrIncomplete below.
+	droppedToolCalls := 0
+	if response.Status == "incomplete" && len(details.ToolCalls) > 0 {
+		droppedToolCalls = len(details.ToolCalls)
+		details.ToolCalls = nil
+		functionCalls = nil
+		details.Metadata["dropped_tool_calls"] = droppedToolCalls
+	}
+
 	// A finished reasoning-model response with tool calls has to go back whole on the
 	// next request of the loop; see responsesReplayItems. Decoded a second time, raw,
 	// because the items are replayed as received rather than as parsed above.
@@ -818,8 +830,8 @@ func (p *OpenAIResponsesProvider) parseResponseInternal(body []byte) (string, *t
 	// alone reads as a model or parser fault when the fix is a larger budget.
 	switch response.Status {
 	case "incomplete":
-		return "", details, fmt.Errorf("%w: no content in response (status: incomplete, reason: %q, output_tokens: %d, reasoning_tokens: %d)",
-			types.ErrIncomplete, incompleteReason, response.Usage.OutputTokens, response.Usage.OutputTokensDetails.ReasoningTokens)
+		return "", details, fmt.Errorf("%w: no content in response (status: incomplete, reason: %q, output_tokens: %d, reasoning_tokens: %d, tool_calls_dropped: %d)",
+			types.ErrIncomplete, incompleteReason, response.Usage.OutputTokens, response.Usage.OutputTokensDetails.ReasoningTokens, droppedToolCalls)
 	case "failed":
 		if response.Error != nil && response.Error.Message != "" {
 			return "", details, fmt.Errorf("no content in response (status: failed, error: %s)", response.Error.Message)
