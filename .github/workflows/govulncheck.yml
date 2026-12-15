@@ -18,9 +18,9 @@ jobs:
     name: govulncheck
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           # Latest stable rather than go.mod's version: govulncheck reports
           # vulnerabilities in the toolchain's own standard library, so an older
